@@ -3,7 +3,7 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Capacitor } from '@capacitor/core';
 import {
   Home, Compass, Library, Download, ArrowDownToLine,
-  Cloud, Search, Bell, Settings, Play, Pause,
+  Cloud, Search, Settings, WifiOff, RotateCw, Play, Pause,
   SkipBack, SkipForward, Volume2, VolumeX, Shuffle, Repeat,
   Plus, X, Music, Car, AlertTriangle,
   ChevronLeft, Disc3, Users, ListMusic, Loader2
@@ -91,6 +91,9 @@ function App() {
   const [category, setCategory] = useState('songs');
   const [searching, setSearching] = useState(false);
   const [booting, setBooting] = useState(true);
+  const [slowBoot, setSlowBoot] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   // Player
   const [current, setCurrent] = useState(PLACEHOLDER_SONG);
@@ -112,6 +115,7 @@ function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [cloudOpen, setCloudOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
   const [healthOff, setHealthOff] = useState(false);
   const [profiles, setProfiles] = useState(() => loadJSON('aura_profiles', DEFAULT_PROFILES));
@@ -124,6 +128,7 @@ function App() {
   const closeImport = useCallback(() => setImportOpen(false), []);
   const closeCloud = useCallback(() => setCloudOpen(false), []);
   const closeProfile = useCallback(() => setProfileOpen(false), []);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
 
   // ============================
   // ML RECOMMENDATIONS
@@ -138,19 +143,34 @@ function App() {
   // ============================
   // BOOT
   // ============================
+  const loadHome = async () => {
+    // Render's free tier sleeps; tell the user why the first load is slow
+    const slow = setTimeout(() => setSlowBoot(true), 4000);
+    let failed = true;
+    for (const q of ['trending', 'latest hits']) {
+      try {
+        const data = await api.search('songs', q);
+        failed = false;
+        if (data?.length) { setSongs(data); setQueue(data); setCurrent(data[0]); break; }
+      } catch { /* try next query */ }
+    }
+    clearTimeout(slow);
+    setSlowBoot(false);
+    setLoadError(failed ? "Couldn't reach the music server." : null);
+    setBooting(false);
+  };
+
   useEffect(() => {
-    (async () => {
-      for (const q of ['trending', 'latest hits']) {
-        try {
-          const data = await api.search('songs', q);
-          if (data?.length) { setSongs(data); setQueue(data); setCurrent(data[0]); break; }
-        } catch { /* try next query, else offline mode */ }
-      }
-      setBooting(false);
-    })();
+    loadHome();
     const h = loadJSON('aura_hist', []);
     if (h.length) fetchML(h);
   }, []);
+
+  const retry = () => {
+    setLoadError(null);
+    if (query.trim()) setRetryTick(t => t + 1);
+    else { setBooting(true); loadHome(); }
+  };
 
   // ============================
   // SEARCH (debounced)
@@ -162,12 +182,14 @@ function App() {
       setSearching(true);
       try {
         const data = await api.search(category, query.trim());
-        if (!stale && data) { setSongs(data); if (category === 'songs') setQueue(data); }
-      } catch { /* keep previous results */ }
+        if (!stale && data) { setSongs(data); setLoadError(null); if (category === 'songs') setQueue(data); }
+      } catch {
+        if (!stale) setLoadError('Search failed. The music server may be busy.');
+      }
       if (!stale) setSearching(false);
     }, 400);
     return () => { stale = true; clearTimeout(t); setSearching(false); };
-  }, [query, category]);
+  }, [query, category, retryTick]);
 
   // ============================
   // DETAIL FETCHER (album / artist / playlist)
@@ -295,6 +317,31 @@ function App() {
     setImporting(false);
   };
 
+  const clearHistory = () => { setHistory([]); setMlPicks([]); localStorage.removeItem('aura_hist'); };
+
+  const renderResults = () => {
+    if (booting || searching) return (
+      <div className="center-msg" role="status">
+        <Loader2 size={32} className="spinner" />
+        <p>{slowBoot ? 'Waking up the server. The first load can take up to a minute.' : 'Loading...'}</p>
+      </div>
+    );
+    if (loadError) return (
+      <div className="center-msg" role="alert">
+        <WifiOff size={44} className="muted-icon" />
+        <p>{loadError}</p>
+        <button className="btn-secondary center-btn" onClick={retry}><RotateCw size={16} /> Try again</button>
+      </div>
+    );
+    if (!filtered.length) return (
+      <div className="center-msg">
+        <Search size={48} className="muted-icon" />
+        <p>{lang !== 'All' && songs.length ? `No ${lang} results here. Try another language or search.` : 'No results. Try searching for a song, album, or artist.'}</p>
+      </div>
+    );
+    return <div className="grid">{filtered.map(s => <Card key={s.id} item={s} subtitle={songSubtitle(s)} onPlay={playSong} />)}</div>;
+  };
+
   const addProfile = () => {
     const name = newName.trim();
     if (!name) return;
@@ -314,7 +361,7 @@ function App() {
   // RENDER
   // ============================================================
   return (
-    <div className="app-container">
+    <div className={`app-container ${drivingMode ? 'driving' : ''}`}>
       <audio ref={audioRef} src={current?.localUri || current?.audioUrl || undefined} onEnded={onEnded} onTimeUpdate={onTime} onLoadedMetadata={onMeta} />
 
       {/* ==================== SIDEBAR ==================== */}
@@ -337,7 +384,7 @@ function App() {
         </nav>
         <button type="button" className="profile-selector glass" onClick={() => setProfileOpen(true)} aria-label="Switch profile">
           <div className="profile-avatar">{profile.avatar}</div>
-          <div style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>{profile.name}</div>
+          <div className="profile-name">{profile.name}</div>
           <div className="online-indicator" />
         </button>
       </aside>
@@ -348,9 +395,9 @@ function App() {
         {/* TOP BAR */}
         <header className="topbar glass-panel">
           <div className="search-bar">
-            {searching ? <Loader2 size={18} color="var(--primary)" style={{animation:'spin-slow 1s linear infinite'}} /> : <Search size={18} color="var(--text-muted)" />}
+            {searching ? <Loader2 size={18} color="var(--primary)" className="spinner" /> : <Search size={18} color="var(--text-muted)" />}
             <input type="search" aria-label={`Search ${category}`} placeholder={`Search ${category}...`} value={query} onChange={e => setQuery(e.target.value)} />
-            {query && <button onClick={() => setQuery('')} aria-label="Clear search" style={{color:'var(--text-muted)'}}><X size={16} /></button>}
+            {query && <button onClick={() => setQuery('')} aria-label="Clear search" className="icon-btn"><X size={16} /></button>}
           </div>
           <div className="search-filters">
             {SEARCH_CATS.map(c => {
@@ -363,8 +410,7 @@ function App() {
             })}
           </div>
           <div className="top-actions">
-            <button className="action-btn" aria-label="Notifications"><Bell size={18} /></button>
-            <button className="action-btn" aria-label="Settings"><Settings size={18} /></button>
+            <button className="action-btn" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Settings size={18} /></button>
           </div>
         </header>
 
@@ -442,15 +488,7 @@ function App() {
 
                   <div className="section-title"><span>{query ? `Results for "${query}"` : 'Popular Music'}</span></div>
 
-                  {(booting || searching) ? (
-                    <div className="center-msg"><Loader2 size={32} className="spinner" /><p>Loading...</p></div>
-                  ) : filtered.length === 0 ? (
-                    <div className="center-msg"><Search size={48} style={{opacity:.3}} /><p>No results. Try searching for a song, album, or artist.</p></div>
-                  ) : (
-                    <div className="grid">
-                      {filtered.map(s => <Card key={s.id} item={s} subtitle={songSubtitle(s)} onPlay={playSong} />)}
-                    </div>
-                  )}
+                  {renderResults()}
 
                   {!query && (
                     <section>
@@ -481,11 +519,8 @@ function App() {
                     <div className="hero-title">Discover New<br />Music Today.</div>
                     <button className="hero-btn" onClick={() => { setQuery('new releases'); setCategory('songs'); }}>Browse Hits</button>
                   </div>
-                  {searching && <div className="center-msg"><Loader2 size={24} className="spinner" /></div>}
-                  <div className="section-title"><span>Search Results</span></div>
-                  <div className="grid">
-                    {filtered.map(s => <Card key={s.id} item={s} subtitle={songSubtitle(s)} onPlay={playSong} />)}
-                  </div>
+                  <div className="section-title"><span>{query ? `Results for "${query}"` : 'Search Results'}</span></div>
+                  {renderResults()}
                 </>
               )}
 
@@ -494,7 +529,7 @@ function App() {
                 <>
                   <div className="section-title"><span>Downloads & Offline</span></div>
                   {downloads.length === 0 ? (
-                    <div className="center-msg"><ArrowDownToLine size={48} style={{opacity:.3}} /><p>No downloads yet. Tap the download icon on any song.</p></div>
+                    <div className="center-msg"><ArrowDownToLine size={48} className="muted-icon" /><p>No downloads yet. Tap the download icon on any song.</p></div>
                   ) : (
                     <div className="grid">
                       {downloads.map(s => <Card key={s.id} item={s} subtitle={`${s.artist} • Offline`} onPlay={playSong} />)}
@@ -502,7 +537,7 @@ function App() {
                   )}
                   {history.length > 0 && (
                     <section>
-                      <div className="section-title" style={{marginTop:32}}><span>Recently Played</span></div>
+                      <div className="section-title spaced"><span>Recently Played</span></div>
                       <div className="grid">
                         {history.slice(0, 10).map(s => <Card key={s.id} item={s} subtitle={s.artist} onPlay={playSong} />)}
                       </div>
@@ -528,29 +563,29 @@ function App() {
           </div>
           <div className="player-center">
             <div className="player-controls">
-              <button className="control-btn" style={{color: shuffle ? 'var(--primary)' : ''}} onClick={() => setShuffle(!shuffle)} aria-label="Shuffle" aria-pressed={shuffle}><Shuffle size={18} /></button>
+              <button className={`control-btn optional ${shuffle ? 'on' : ''}`} onClick={() => setShuffle(!shuffle)} aria-label="Shuffle" aria-pressed={shuffle}><Shuffle size={18} /></button>
               <button className="control-btn" onClick={prev} aria-label="Previous"><SkipBack size={22} /></button>
-              <button className="play-pause-btn" style={{background: drivingMode ? 'var(--secondary)' : 'var(--primary)'}} onClick={() => setPlaying(!playing)} aria-label={playing ? 'Pause' : 'Play'}>
+              <button className="play-pause-btn" onClick={() => setPlaying(!playing)} aria-label={playing ? 'Pause' : 'Play'}>
                 {playing ? <Pause fill="white" size={18} /> : <Play fill="white" size={18} />}
               </button>
               <button className="control-btn" onClick={next} aria-label="Next"><SkipForward size={22} /></button>
-              <button className="control-btn" style={{color: repeat ? 'var(--primary)' : ''}} onClick={() => setRepeat(!repeat)} aria-label="Repeat" aria-pressed={repeat}><Repeat size={18} /></button>
+              <button className={`control-btn optional ${repeat ? 'on' : ''}`} onClick={() => setRepeat(!repeat)} aria-label="Repeat" aria-pressed={repeat}><Repeat size={18} /></button>
             </div>
             <div className="progress-container">
               <span>{fmtTime(progress)}</span>
               <div className="progress-bar-bg">
                 <input type="range" aria-label="Seek" min="0" max={duration || 100} value={progress} onChange={e => { audioRef.current.currentTime = e.target.value; setProgress(+e.target.value); }} className="range-input" />
-                <div className="progress-bar-fill" style={{width: `${(progress/(duration||1))*100}%`, background: drivingMode ? 'var(--secondary)' : 'var(--primary)'}} />
+                <div className="progress-bar-fill" style={{width: `${(progress/(duration||1))*100}%`}} />
               </div>
               <span>{fmtTime(duration)}</span>
             </div>
           </div>
           <div className="player-right">
-            <button className="control-btn" onClick={() => setDrivingMode(!drivingMode)} style={{color: drivingMode ? 'var(--secondary)' : ''}} title="Driving Mode" aria-label="Driving mode" aria-pressed={drivingMode}><Car size={20} /></button>
+            <button className={`control-btn ${drivingMode ? 'on' : ''}`} onClick={() => setDrivingMode(!drivingMode)} title="Driving Mode" aria-label="Driving mode" aria-pressed={drivingMode}><Car size={20} /></button>
             <button className="control-btn" onClick={() => setMuted(!muted)} aria-label={muted ? 'Unmute' : 'Mute'}>{muted ? <VolumeX size={20} /> : <Volume2 size={20} />}</button>
             <div className="volume-bar">
               <input type="range" aria-label="Volume" min="0" max="1" step="0.01" value={vol} onChange={e => { setVol(+e.target.value); setMuted(false); }} className="range-input" />
-              <div className="volume-fill" style={{width: `${muted ? 0 : vol*100}%`, background: drivingMode ? 'var(--secondary)' : 'white'}} />
+              <div className="volume-fill" style={{width: `${muted ? 0 : vol*100}%`}} />
             </div>
           </div>
         </div>
@@ -559,48 +594,64 @@ function App() {
       {/* ==================== MODALS ==================== */}
 
       {/* Health */}
-      <Modal open={healthOpen} onClose={closeHealth} style={{border:'1px solid var(--secondary)'}}
-        title={<><AlertTriangle size={24} /> Health Warning</>} titleStyle={{color:'var(--secondary)', display:'flex', alignItems:'center', gap:10}}>
-        <p style={{marginBottom:20, lineHeight:1.6}}>You've been listening for a long time. Take a short break for your hearing health.</p>
-        <div style={{display:'flex', gap:10}}>
-          <button className="btn-primary" style={{flex:1, background:'var(--secondary)'}} onClick={closeHealth}>Dismiss</button>
-          <button className="btn-secondary" style={{flex:1}} onClick={() => { setHealthOff(true); setHealthOpen(false); }}>Disable</button>
+      <Modal open={healthOpen} onClose={closeHealth} className="danger" title={<><AlertTriangle size={24} /> Health Warning</>}>
+        <p className="modal-text">You've been listening for a long time. Take a short break for your hearing health.</p>
+        <div className="modal-actions">
+          <button className="btn-primary" onClick={closeHealth}>Dismiss</button>
+          <button className="btn-secondary" onClick={() => { setHealthOff(true); setHealthOpen(false); }}>Turn off reminders</button>
         </div>
       </Modal>
 
       {/* Import */}
       <Modal open={importOpen} onClose={closeImport} title="Import Playlists">
-        <p style={{marginBottom:20, color:'var(--text-muted)'}}>No login required. Paste a Spotify, YouTube, JioSaavn or Amazon Music playlist link.</p>
-        <div style={{display:'flex', gap:8, marginBottom:20}}>
+        <p className="modal-text muted">No login required. Paste a Spotify, YouTube, JioSaavn or Amazon Music playlist link.</p>
+        <div className="platform-row">
           {[['Spotify','#1DB954'],['YouTube','#FF0000'],['JioSaavn','#2BC5B4']].map(([name, bg]) => (
-            <div key={name} title={name} style={{background:bg, width:32, height:32, borderRadius:8, display:'flex', alignItems:'center', justifyContent:'center'}}><Music size={16} color="white" /></div>
+            <div key={name} title={name} className="platform-chip" style={{background: bg}}><Music size={16} color="white" /></div>
           ))}
         </div>
-        <form className="search-bar" style={{width:'100%', maxWidth:'none', background:'rgba(0,0,0,0.3)'}} onSubmit={e => { e.preventDefault(); doImport(); }}>
+        <form className="search-bar field" onSubmit={e => { e.preventDefault(); doImport(); }}>
           <input type="url" aria-label="Playlist link" placeholder="https://..." value={importUrl} onChange={e => setImportUrl(e.target.value)} />
-          <button type="submit" disabled={importing} style={{color:'var(--primary)', fontWeight:'bold'}}>{importing ? 'Syncing...' : 'Fetch'}</button>
+          <button type="submit" className="text-btn" disabled={importing}>{importing ? 'Importing...' : 'Fetch'}</button>
         </form>
       </Modal>
 
       {/* Cloud */}
       <Modal open={cloudOpen} onClose={closeCloud} title="Cloud Sync">
-        <p style={{marginBottom:20, color:'var(--text-muted)'}}>Save offline music to your cloud. Coming soon.</p>
-        <button className="integration-btn" disabled><div style={{background:'#4285F4', width:32, height:32, borderRadius:8}} /><div style={{flex:1, textAlign:'left'}}>Google One</div></button>
-        <button className="integration-btn" disabled><div style={{background:'#0078D4', width:32, height:32, borderRadius:8}} /><div style={{flex:1, textAlign:'left'}}>OneDrive</div></button>
+        <p className="modal-text muted">Save offline music to your cloud. Coming soon.</p>
+        {[['Google One','#4285F4'],['OneDrive','#0078D4']].map(([name, bg]) => (
+          <button key={name} className="integration-btn" disabled><div className="platform-chip" style={{background: bg}} /><span className="grow">{name}</span></button>
+        ))}
       </Modal>
 
       {/* Profile */}
-      <Modal open={profileOpen} onClose={closeProfile} title="Profiles" style={{width:320}}>
+      <Modal open={profileOpen} onClose={closeProfile} title="Profiles" className="narrow">
         {profiles.map(p => (
-          <button key={p.id} className="integration-btn" style={{background: p.id === profile.id ? 'rgba(249,168,38,0.15)' : ''}} onClick={() => { setProfile(p); setProfileOpen(false); }}>
+          <button key={p.id} className={`integration-btn ${p.id === profile.id ? 'selected' : ''}`} aria-pressed={p.id === profile.id} onClick={() => { setProfile(p); setProfileOpen(false); }}>
             <div className="profile-avatar">{p.avatar}</div>
-            <div style={{flex:1, textAlign:'left'}}>{p.name}</div>
+            <span className="grow">{p.name}</span>
           </button>
         ))}
-        <form style={{display:'flex', gap:8, marginTop:16}} onSubmit={e => { e.preventDefault(); addProfile(); }}>
-          <input type="text" aria-label="New profile name" maxLength={30} placeholder="New profile..." value={newName} onChange={e => setNewName(e.target.value)} style={{flex:1, background:'rgba(0,0,0,0.3)', border:'none', padding:8, color:'white', borderRadius:8}} />
-          <button type="submit" className="integration-btn" aria-label="Add profile" style={{justifyContent:'center', color:'var(--primary)'}}><Plus size={18} /></button>
+        <form className="inline-form" onSubmit={e => { e.preventDefault(); addProfile(); }}>
+          <input type="text" className="text-input" aria-label="New profile name" maxLength={30} placeholder="New profile..." value={newName} onChange={e => setNewName(e.target.value)} />
+          <button type="submit" className="integration-btn add-btn" aria-label="Add profile"><Plus size={18} /></button>
         </form>
+      </Modal>
+
+      {/* Settings */}
+      <Modal open={settingsOpen} onClose={closeSettings} title="Settings" className="narrow">
+        {[
+          ['Listening break reminder', 'Remind me after 2 hours of playback', !healthOff, () => setHealthOff(v => !v)],
+          ['Driving mode', 'High-contrast controls', drivingMode, () => setDrivingMode(v => !v)],
+        ].map(([label, hint, on, toggle]) => (
+          <div key={label} className="setting-row">
+            <div className="grow"><div className="setting-label">{label}</div><div className="setting-hint">{hint}</div></div>
+            <button role="switch" aria-checked={on} aria-label={label} className={`switch ${on ? 'on' : ''}`} onClick={toggle}><span /></button>
+          </div>
+        ))}
+        <button className="btn-secondary full" onClick={clearHistory} disabled={!history.length}>
+          {history.length ? `Clear listening history (${history.length})` : 'Listening history is empty'}
+        </button>
       </Modal>
 
     </div>
