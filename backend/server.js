@@ -22,13 +22,37 @@ app.get('/', (req, res) => {
 });
 
 // ==========================================
-// UTILITY: Deduplication Engine
+// UTILITIES
 // ==========================================
+const SAAVN_BASE = 'https://saavn.sumit.co/api';
+const saavnHttp = axios.create({ baseURL: SAAVN_BASE, timeout: 10000 });
+
+// GET from the JioSaavn proxy and return its `data` payload, or throw.
+const saavn = async (path, params) => {
+    const res = await saavnHttp.get(path, { params });
+    if (res.data?.success !== true) throw new Error(`JioSaavn API failed: ${path}`);
+    return res.data.data;
+};
+
+const pickImage = (images) => images?.find(img => img.quality === '500x500')?.url || images?.[0]?.url;
+const joinArtists = (artists) => artists?.map(a => a.name).join(', ');
+
+const formatTrack = (track, fallback = {}) => ({
+    id: track.id,
+    title: track.name,
+    artist: joinArtists(track.artists?.primary) || track.primaryArtists || fallback.artist || 'Unknown Artist',
+    cover: pickImage(track.image) || fallback.cover,
+    lang: track.language || fallback.lang || 'Unknown',
+    audioUrl: track.downloadUrl?.find(dl => dl.quality === '320kbps')?.url || track.downloadUrl?.[0]?.url || '',
+    duration: track.duration,
+    platform: fallback.platform || 'JioSaavn'
+});
+
 const mergeDuplicates = (playlist) => {
     const seen = new Set();
+    // Strip out non-alphanumeric to create an aggressive dedupe key
+    const normalize = str => (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     return playlist.filter(song => {
-        // Strip out non-alphanumeric to create an aggressive dedupe key
-        const normalize = str => (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const key = `${normalize(song.title)}-${normalize(song.artist)}`;
         if (seen.has(key)) return false;
         seen.add(key);
@@ -36,273 +60,124 @@ const mergeDuplicates = (playlist) => {
     });
 };
 
+// Wraps a route so upstream failures become a logged 500 with a stable message.
+const route = (label, handler) => async (req, res) => {
+    try {
+        await handler(req, res);
+    } catch (err) {
+        console.error(`[CRITICAL] ${label} Error:`, err.message);
+        res.status(500).json({ error: `${label} failed.` });
+    }
+};
+
 // ==========================================
 // ROUTE: Live JioSaavn Search Proxies
 // ==========================================
+const SEARCH_FORMATTERS = {
+    songs: (t) => formatTrack(t),
+    albums: (a) => ({
+        id: a.id, title: a.name,
+        artist: joinArtists(a.artists?.primary) || 'Unknown Artist',
+        cover: pickImage(a.image), year: a.year, language: a.language, type: 'album'
+    }),
+    // 'title' so the UI can render artists like songs
+    artists: (a) => ({ id: a.id, title: a.name, role: a.role, cover: pickImage(a.image), type: 'artist' }),
+    playlists: (p) => ({
+        id: p.id, title: p.title, language: p.language, songCount: p.songCount,
+        cover: pickImage(p.image), type: 'playlist'
+    })
+};
 
-// 1. Search Songs (Fallback for backward compatibility included)
-app.get(['/api/search', '/api/search/songs'], async (req, res) => {
-    try {
-        const query = req.query.q;
-        if (!query) return res.status(400).json({ error: 'Search query required.' });
+// '/api/search' kept for backward compatibility (songs)
+app.get(['/api/search', '/api/search/:category'], route('Search', async (req, res) => {
+    const category = req.params.category || 'songs';
+    const format = SEARCH_FORMATTERS[category];
+    if (!format) return res.status(404).json({ error: 'Unknown search category.' });
+    const query = req.query.q;
+    if (!query) return res.status(400).json({ error: 'Search query required.' });
 
-        const saavnRes = await axios.get(`https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(query)}`);
-        if (saavnRes.data.success !== true) throw new Error('JioSaavn API failed');
-
-        const formattedSongs = (saavnRes.data.data.results || []).map(track => ({
-            id: track.id,
-            title: track.name,
-            artist: track.artists.primary.map(a => a.name).join(', ') || 'Unknown Artist',
-            cover: track.image.find(img => img.quality === '500x500')?.url || track.image[0]?.url,
-            lang: track.language || 'Unknown',
-            audioUrl: track.downloadUrl?.find(dl => dl.quality === '320kbps')?.url || track.downloadUrl?.[0]?.url || '',
-            platform: 'JioSaavn'
-        }));
-
-        res.status(200).json(mergeDuplicates(formattedSongs));
-    } catch (err) {
-        console.error('[CRITICAL] Songs Search Error:', err.message);
-        res.status(500).json({ error: 'Songs search engine failed.' });
-    }
-});
-
-// 2. Search Albums
-app.get('/api/search/albums', async (req, res) => {
-    try {
-        const query = req.query.q;
-        if (!query) return res.status(400).json({ error: 'Search query required.' });
-
-        const saavnRes = await axios.get(`https://saavn.sumit.co/api/search/albums?query=${encodeURIComponent(query)}`);
-        if (saavnRes.data.success !== true) throw new Error('JioSaavn API failed');
-
-        const formattedAlbums = (saavnRes.data.data.results || []).map(album => ({
-            id: album.id,
-            title: album.name,
-            artist: album.artists?.primary?.map(a => a.name).join(', ') || 'Unknown Artist',
-            cover: album.image.find(img => img.quality === '500x500')?.url || album.image[0]?.url,
-            year: album.year,
-            language: album.language,
-            type: 'album'
-        }));
-
-        res.status(200).json(formattedAlbums);
-    } catch (err) {
-        console.error('[CRITICAL] Albums Search Error:', err.message);
-        res.status(500).json({ error: 'Albums search engine failed.' });
-    }
-});
-
-// 3. Search Artists
-app.get('/api/search/artists', async (req, res) => {
-    try {
-        const query = req.query.q;
-        if (!query) return res.status(400).json({ error: 'Search query required.' });
-
-        const saavnRes = await axios.get(`https://saavn.sumit.co/api/search/artists?query=${encodeURIComponent(query)}`);
-        if (saavnRes.data.success !== true) throw new Error('JioSaavn API failed');
-
-        const formattedArtists = (saavnRes.data.data.results || []).map(artist => ({
-            id: artist.id,
-            title: artist.name, // Using 'title' so UI can map it identically to songs
-            role: artist.role,
-            cover: artist.image.find(img => img.quality === '500x500')?.url || artist.image[0]?.url,
-            type: 'artist'
-        }));
-
-        res.status(200).json(formattedArtists);
-    } catch (err) {
-        console.error('[CRITICAL] Artists Search Error:', err.message);
-        res.status(500).json({ error: 'Artists search engine failed.' });
-    }
-});
-
-// 4. Search Playlists
-app.get('/api/search/playlists', async (req, res) => {
-    try {
-        const query = req.query.q;
-        if (!query) return res.status(400).json({ error: 'Search query required.' });
-
-        const saavnRes = await axios.get(`https://saavn.sumit.co/api/search/playlists?query=${encodeURIComponent(query)}`);
-        if (saavnRes.data.success !== true) throw new Error('JioSaavn API failed');
-
-        const formattedPlaylists = (saavnRes.data.data.results || []).map(playlist => ({
-            id: playlist.id,
-            title: playlist.title,
-            language: playlist.language,
-            songCount: playlist.songCount,
-            cover: playlist.image.find(img => img.quality === '500x500')?.url || playlist.image[0]?.url,
-            type: 'playlist'
-        }));
-
-        res.status(200).json(formattedPlaylists);
-    } catch (err) {
-        console.error('[CRITICAL] Playlists Search Error:', err.message);
-        res.status(500).json({ error: 'Playlists search engine failed.' });
-    }
-});
+    const data = await saavn(`/search/${category}`, { query });
+    const results = (data.results || []).map(format);
+    res.status(200).json(category === 'songs' ? mergeDuplicates(results) : results);
+}));
 
 // ==========================================
 // ROUTE: Album Details (Songs inside an Album)
 // ==========================================
-app.get('/api/albums/:id', async (req, res) => {
-    try {
-        const albumId = req.params.id;
-        const saavnRes = await axios.get(`https://saavn.sumit.co/api/albums?id=${albumId}`);
-        if (saavnRes.data.success !== true) throw new Error('JioSaavn API failed');
-
-        const album = saavnRes.data.data;
-        const formattedSongs = (album.songs || []).map(track => ({
-            id: track.id,
-            title: track.name,
-            artist: track.artists?.primary?.map(a => a.name).join(', ') || track.primaryArtists || 'Unknown Artist',
-            cover: track.image?.find(img => img.quality === '500x500')?.url || track.image?.[0]?.url || album.image?.find(img => img.quality === '500x500')?.url,
-            lang: track.language || album.language || 'Unknown',
-            audioUrl: track.downloadUrl?.find(dl => dl.quality === '320kbps')?.url || track.downloadUrl?.[0]?.url || '',
-            duration: track.duration,
-            platform: 'JioSaavn'
-        }));
-
-        res.status(200).json({
-            id: album.id,
-            title: album.name,
-            artist: album.artists?.primary?.map(a => a.name).join(', ') || 'Various Artists',
-            cover: album.image?.find(img => img.quality === '500x500')?.url || album.image?.[0]?.url,
-            year: album.year,
-            language: album.language,
-            songCount: album.songCount,
-            songs: mergeDuplicates(formattedSongs)
-        });
-    } catch (err) {
-        console.error('[CRITICAL] Album Detail Error:', err.message);
-        res.status(500).json({ error: 'Album detail fetch failed.' });
-    }
-});
+app.get('/api/albums/:id', route('Album detail', async (req, res) => {
+    const album = await saavn('/albums', { id: req.params.id });
+    const fallback = { cover: pickImage(album.image), lang: album.language };
+    res.status(200).json({
+        id: album.id,
+        title: album.name,
+        artist: joinArtists(album.artists?.primary) || 'Various Artists',
+        cover: fallback.cover,
+        year: album.year,
+        language: album.language,
+        songCount: album.songCount,
+        songs: mergeDuplicates((album.songs || []).map(t => formatTrack(t, fallback)))
+    });
+}));
 
 // ==========================================
 // ROUTE: Artist Details (Top Songs + Info)
 // ==========================================
-app.get('/api/artists/:id', async (req, res) => {
-    try {
-        const artistId = req.params.id;
-        const saavnRes = await axios.get(`https://saavn.sumit.co/api/artists/${artistId}`);
-        if (saavnRes.data.success !== true) throw new Error('JioSaavn API failed');
-
-        const artist = saavnRes.data.data;
-        const formattedSongs = (artist.topSongs || []).map(track => ({
-            id: track.id,
-            title: track.name,
-            artist: track.artists?.primary?.map(a => a.name).join(', ') || track.primaryArtists || artist.name,
-            cover: track.image?.find(img => img.quality === '500x500')?.url || track.image?.[0]?.url,
-            lang: track.language || 'Unknown',
-            audioUrl: track.downloadUrl?.find(dl => dl.quality === '320kbps')?.url || track.downloadUrl?.[0]?.url || '',
-            duration: track.duration,
-            platform: 'JioSaavn'
-        }));
-
-        res.status(200).json({
-            id: artist.id,
-            title: artist.name,
-            cover: artist.image?.find(img => img.quality === '500x500')?.url || artist.image?.[0]?.url,
-            followerCount: artist.followerCount,
-            fanCount: artist.fanCount,
-            isVerified: artist.isVerified,
-            songs: mergeDuplicates(formattedSongs)
-        });
-    } catch (err) {
-        console.error('[CRITICAL] Artist Detail Error:', err.message);
-        res.status(500).json({ error: 'Artist detail fetch failed.' });
-    }
-});
+app.get('/api/artists/:id', route('Artist detail', async (req, res) => {
+    const artist = await saavn(`/artists/${encodeURIComponent(req.params.id)}`);
+    res.status(200).json({
+        id: artist.id,
+        title: artist.name,
+        cover: pickImage(artist.image),
+        followerCount: artist.followerCount,
+        fanCount: artist.fanCount,
+        isVerified: artist.isVerified,
+        songs: mergeDuplicates((artist.topSongs || []).map(t => formatTrack(t, { artist: artist.name })))
+    });
+}));
 
 // ==========================================
 // ROUTE: Artist Songs (Paginated)
 // ==========================================
-app.get('/api/artists/:id/songs', async (req, res) => {
-    try {
-        const artistId = req.params.id;
-        const page = req.query.page || 1;
-        const saavnRes = await axios.get(`https://saavn.sumit.co/api/artists/${artistId}/songs?page=${page}&sortBy=popularity`);
-        if (saavnRes.data.success !== true) throw new Error('JioSaavn API failed');
-
-        const formattedSongs = (saavnRes.data.data.songs || []).map(track => ({
-            id: track.id,
-            title: track.name,
-            artist: track.artists?.primary?.map(a => a.name).join(', ') || track.primaryArtists || 'Unknown Artist',
-            cover: track.image?.find(img => img.quality === '500x500')?.url || track.image?.[0]?.url,
-            lang: track.language || 'Unknown',
-            audioUrl: track.downloadUrl?.find(dl => dl.quality === '320kbps')?.url || track.downloadUrl?.[0]?.url || '',
-            duration: track.duration,
-            platform: 'JioSaavn'
-        }));
-
-        res.status(200).json(mergeDuplicates(formattedSongs));
-    } catch (err) {
-        console.error('[CRITICAL] Artist Songs Error:', err.message);
-        res.status(500).json({ error: 'Artist songs fetch failed.' });
-    }
-});
+app.get('/api/artists/:id/songs', route('Artist songs', async (req, res) => {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const data = await saavn(`/artists/${encodeURIComponent(req.params.id)}/songs`, { page, sortBy: 'popularity' });
+    res.status(200).json(mergeDuplicates((data.songs || []).map(t => formatTrack(t))));
+}));
 
 // ==========================================
 // ROUTE: ML Recommendation Engine
 // ==========================================
-app.post('/api/recommend', async (req, res) => {
-    try {
-        const { history } = req.body; // Array of recently played songs
-        if (!history || !history.length) {
-            return res.status(200).json([]); // Return empty if no history
-        }
+app.post('/api/recommend', route('Recommendation', async (req, res) => {
+    const { history } = req.body || {}; // Array of recently played songs
+    if (!Array.isArray(history) || !history.length) return res.status(200).json([]);
 
-        // Extremely simple Content-Based Filtering: Find most frequent artist
-        const artistCounts = {};
-        history.forEach(song => {
-            const artists = song.artist.split(',');
-            artists.forEach(a => {
-                const name = a.trim();
-                artistCounts[name] = (artistCounts[name] || 0) + 1;
-            });
+    // Extremely simple Content-Based Filtering: Find most frequent artist
+    const artistCounts = {};
+    history.slice(0, 50).forEach(song => {
+        String(song?.artist || '').split(',').map(a => a.trim()).filter(Boolean).forEach(name => {
+            artistCounts[name] = (artistCounts[name] || 0) + 1;
         });
+    });
+    const artists = Object.keys(artistCounts);
+    if (!artists.length) return res.status(200).json([]);
+    const topArtist = artists.reduce((a, b) => artistCounts[a] >= artistCounts[b] ? a : b);
 
-        // Get top artist
-        const topArtist = Object.keys(artistCounts).reduce((a, b) => artistCounts[a] > artistCounts[b] ? a : b);
+    const data = await saavn('/search/songs', { query: topArtist });
+    const recommended = (data.results || []).map(t => formatTrack(t, { platform: 'JioSaavn ML' }));
 
-        console.log(`[ML] Top artist identified: ${topArtist}. Fetching recommendations...`);
-
-        // Fetch songs for that top artist
-        const saavnRes = await axios.get(`https://saavn.sumit.co/api/search/songs?query=${encodeURIComponent(topArtist)}`);
-        
-        let recommended = [];
-        if (saavnRes.data.success === true && saavnRes.data.data.results) {
-            recommended = saavnRes.data.data.results.map(track => ({
-                id: track.id,
-                title: track.name,
-                artist: track.artists.primary.map(a => a.name).join(', '),
-                cover: track.image.find(img => img.quality === '500x500')?.url || track.image[0]?.url,
-                lang: track.language || 'Unknown',
-                audioUrl: track.downloadUrl.find(dl => dl.quality === '320kbps')?.url || track.downloadUrl[0]?.url,
-                platform: 'JioSaavn ML'
-            }));
-        }
-
-        // Deduplicate against the user's history so we don't recommend what they just played!
-        const historyIds = new Set(history.map(h => h.id));
-        const newRecommendations = recommended.filter(r => !historyIds.has(r.id));
-        
-        res.status(200).json(mergeDuplicates(newRecommendations));
-
-    } catch (err) {
-        console.error('[ML] Recommendation engine failure:', err.message);
-        res.status(500).json({ error: 'Recommendation generation failed.' });
-    }
-});
+    // Don't recommend what they just played
+    const historyIds = new Set(history.map(h => h?.id));
+    res.status(200).json(mergeDuplicates(recommended.filter(r => !historyIds.has(r.id))));
+}));
 
 // ==========================================
 // ROUTE: Import Playlists (Omni-Import)
 // ==========================================
 app.post('/api/playlist/import', async (req, res) => {
     try {
-        const { url } = req.body;
-        
-        if (!url) {
+        const { url } = req.body || {};
+
+        if (typeof url !== 'string' || !url) {
             return res.status(400).json({ error: 'Playlist URL is required.' });
         }
 
@@ -351,15 +226,13 @@ app.post('/api/playlist/import', async (req, res) => {
                      throw new Error("No Spotify Keys");
                 }
             } catch (err) {
-                 console.log("[SPOTIFY] Fallback to Mock due to lack of keys.");
+                 console.log(`[SPOTIFY] Falling back to mock data: ${err.message}`);
                  fetchedTracks = [
                     { id: `spotify-mock-1`, title: 'Blinding Lights', artist: 'The Weeknd', cover: 'https://images.unsplash.com/photo-1614113489855-66422ad300a4?w=200', lang: 'English', platform: 'Spotify', audioUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3' }
                  ];
             }
         } 
         else if (parsedPlatform === 'JioSaavn') {
-            // Native proxy for JioSaavn playlists
-            const saavnId = url.split('playlist/')[1]?.split('/')[1]?.split('?')[0] || 'default';
             // Mocking saavn extraction since saavn API playlist requires different token extraction
             fetchedTracks = [
                 { id: `saavn-mock-1`, title: 'Kesariya', artist: 'Arijit Singh', cover: 'https://images.unsplash.com/photo-1493225457124-a1a2a5f5cb39?w=200', lang: 'Hindi', platform: 'JioSaavn', audioUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3' }
@@ -392,12 +265,12 @@ app.post('/api/playlist/import', async (req, res) => {
 // ==========================================
 app.post('/api/cloud/sync', async (req, res) => {
     try {
-        const { provider, trackIds } = req.body;
+        const { provider, trackIds } = req.body || {};
 
         if (!provider || !['google_one', 'onedrive'].includes(provider)) {
             return res.status(400).json({ error: 'Invalid or missing Cloud Provider.' });
         }
-        if (!trackIds || !trackIds.length) {
+        if (!Array.isArray(trackIds) || !trackIds.length) {
             return res.status(400).json({ error: 'No tracks provided for sync.' });
         }
 
@@ -424,9 +297,8 @@ app.post('/api/cloud/sync', async (req, res) => {
 // ==========================================
 // SERVER INITIALIZATION
 // ==========================================
-app.listen(PORT, () => {
-    console.log(`=========================================`);
-    console.log(`🚀 AuraPlay Backend Core running on PORT ${PORT}`);
-    console.log(`🛡️  CORS protected & bound to frontend.`);
-    console.log(`=========================================`);
-});
+if (require.main === module) {
+    app.listen(PORT, () => console.log(`AuraPlay backend running on port ${PORT}`));
+}
+
+module.exports = { app, formatTrack, mergeDuplicates, pickImage };

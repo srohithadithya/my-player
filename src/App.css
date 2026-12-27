@@ -20,7 +20,7 @@
 .nav-item:hover, .nav-item.active { background: rgba(255,255,255,0.04); color: var(--text-main); }
 .nav-item.active { box-shadow: inset 3px 0 0 var(--primary); }
 
-.profile-selector { margin-top: auto; padding: 10px; border-radius: 14px; display: flex; align-items: center; gap: 10px; cursor: pointer; margin-bottom: calc(var(--player-height) + 20px); }
+.profile-selector { width: 100%; text-align: left; margin-top: auto; padding: 10px; border-radius: 14px; display: flex; align-items: center; gap: 10px; cursor: pointer; margin-bottom: calc(var(--player-height) + 20px); }
 .profile-avatar { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg, var(--primary), var(--secondary)); display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 14px; }
 .online-indicator { width: 8px; height: 8px; background: #10b981; border-radius: 50%; box-shadow: 0 0 6px #10b981; }
 
@@ -68,9 +68,11 @@
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 20px; margin-bottom: 40px; }
 .artist-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 
-.card { padding: 14px; border-radius: 16px; cursor: pointer; animation: slide-up 0.5s ease backwards; transition: background 0.3s; }
+.card { display: block; width: 100%; min-width: 0; text-align: left; padding: 14px; border-radius: 16px; cursor: pointer; animation: slide-up 0.5s ease backwards; transition: background 0.3s; }
 .card:nth-child(2){animation-delay:.05s} .card:nth-child(3){animation-delay:.1s} .card:nth-child(4){animation-delay:.15s} .card:nth-child(5){animation-delay:.2s}
 .card:hover { background: rgba(255,255,255,0.04); }
+.card:focus-visible .card-play-btn, .card:hover .card-play-btn { opacity: 1; transform: translateY(0); }
+button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
 .card-img-wrapper { position: relative; width: 100%; aspect-ratio: 1; border-radius: 14px; overflow: hidden; margin-bottom: 12px; box-shadow: 0 6px 20px rgba(0,0,0,0.3); }
 .card.artist .card-img-wrapper { border-radius: 50%; }
@@ -220,3 +222,5 @@
 
   .modal-content { width: 92%; padding: 24px; }
 }
+
+.integration-btn:disabled { opacity: 0.5; cursor: not-allowed; }

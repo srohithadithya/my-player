@@ -1,88 +1,325 @@
-# AuraPlay 🎵
+<div align="center">
 
-> A premium, ad-free music streaming platform with native Android support.
+<img src="public/logo.png" alt="AuraPlay logo" width="96" />
 
-## Tech Stack
+# AuraPlay
 
-| Layer     | Technology                        |
-| --------- | --------------------------------- |
-| Frontend  | React 19 + Vite 8                 |
-| Styling   | Custom CSS (Glassmorphism)        |
-| Backend   | Node.js + Express (on Render)     |
-| Mobile    | Capacitor 8 (Android APK)        |
-| API       | JioSaavn Proxy (saavn.sumit.co)   |
+**An ad-free music streaming app for the web and Android, built on React, Express and Capacitor.**
+
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev)
+[![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vite.dev)
+[![Express](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)](https://expressjs.com)
+[![Capacitor](https://img.shields.io/badge/Capacitor-8-119EFF?logo=capacitor&logoColor=white)](https://capacitorjs.com)
+[![Node](https://img.shields.io/badge/Node-%E2%89%A520-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f9a826.svg)](LICENSE)
+
+[Features](#features) · [Architecture](#architecture) · [Quick start](#quick-start) · [API reference](#api-reference) · [Android build](#building-the-android-app) · [Roadmap](#roadmap)
+
+</div>
+
+---
+
+## Overview
+
+AuraPlay searches a large catalogue of songs, albums, artists and playlists, streams them at up to 320 kbps, and saves tracks for offline listening. The same React codebase runs in the browser and ships as a native Android app through Capacitor.
+
+A small Express service sits between the app and the catalogue. It normalises every upstream response into one track shape, removes duplicates, and adds features the catalogue does not have, such as listening-history recommendations.
 
 ## Features
 
-- 🔍 **Unified Search** — Songs, Albums, Artists, Playlists
-- 🎵 **Album & Artist Detail Views** — Tap any album/artist to see full track listings
-- 📥 **Offline Downloads** — Native filesystem storage via Capacitor
-- 🤖 **ML Recommendations** — Content-based filtering from listening history
-- 📋 **Playlist Import** — Spotify, YouTube, JioSaavn URL import
-- ☁️ **Cloud Sync** — Google One & OneDrive integration scaffold
-- 🚗 **Driving Mode** — Simplified UI for safe driving
-- ⚕️ **Health Warnings** — Auto-alert after 2h continuous listening
-- 👥 **Multi-Profile** — Switch between user profiles
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>🔍 Unified search</h3>
+      Search songs, albums, artists and playlists from one bar. Input is debounced, and out-of-date responses are discarded so results always match what you typed.
+    </td>
+    <td width="33%" valign="top">
+      <h3>💿 Album and artist pages</h3>
+      Open any album or artist to see its full track list, release details and fan count, then play everything or add it to the queue.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🎛️ Full player</h3>
+      Play, pause, seek, skip, shuffle, repeat, volume and mute, with a queue that follows whatever list you started playing from.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h3>📥 Offline downloads</h3>
+      On Android, tracks are written to app storage through the Capacitor Filesystem plugin. In the browser, they download as MP3 files.
+    </td>
+    <td valign="top">
+      <h3>🤖 Recommendations</h3>
+      Content-based picks: the backend finds your most-played artist in recent history and suggests tracks you have not played yet.
+    </td>
+    <td valign="top">
+      <h3>🌐 Language filter</h3>
+      Narrow results to Telugu, Hindi, English, Tamil or Malayalam with one tap.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h3>🚗 Driving mode</h3>
+      A high-contrast accent for the controls, easier to see at a glance.
+    </td>
+    <td valign="top">
+      <h3>⚕️ Listening health</h3>
+      A one-time reminder to take a break after two hours of playback. It can be turned off.
+    </td>
+    <td valign="top">
+      <h3>👥 Profiles</h3>
+      Switch between local profiles or create new ones. Profiles, history and downloads are kept on the device.
+    </td>
+  </tr>
+</table>
 
-## Project Structure
+> [!NOTE]
+> **Playlist import** and **cloud sync** are scaffolds, not finished features. Import recognises Spotify, YouTube, JioSaavn and Amazon Music links but returns sample tracks unless Spotify API keys are configured. Cloud sync is shown as *coming soon* in the app. See the [roadmap](#roadmap).
 
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Client["Client (React 19 + Vite)"]
+        UI["App.jsx<br/>views, player, state"]
+        API["api.js<br/>HTTP client"]
+        CAP["Capacitor<br/>Filesystem"]
+        LS[("localStorage<br/>history, downloads, profiles")]
+    end
+    subgraph Server["Backend (Express 5)"]
+        R["Routes<br/>search, details, recommend"]
+        F["formatTrack + mergeDuplicates"]
+    end
+    UP[("JioSaavn proxy API")]
+    SP[("Spotify Web API<br/>optional")]
+
+    UI --> API --> R --> F
+    R --> UP
+    R -.-> SP
+    UI --> CAP
+    UI --> LS
 ```
+
+| Layer | Technology | Responsibility |
+| --- | --- | --- |
+| UI | React 19, custom CSS (glassmorphism) | Views, player, local state |
+| Build | Vite 8 | Dev server and production bundle |
+| Native shell | Capacitor 8 (Android, min SDK 24) | Packages the web build as an APK, gives file-system access |
+| API | Node.js, Express 5, Axios | Proxies and normalises catalogue data |
+| Data source | JioSaavn proxy (`saavn.sumit.co`) | Songs, albums, artists, playlists, audio URLs |
+| Hosting | Render | Static site and Node web service |
+
+### How a search flows
+
+1. You type in the search bar. After 400 ms of no typing, `api.search(category, query)` is called.
+2. The backend calls the catalogue with a 10-second timeout and maps each result through one formatter, so songs, album tracks and artist tracks all share the same shape.
+3. Songs are de-duplicated by a normalised `title-artist` key (case and punctuation are ignored).
+4. The app shows the results and, for songs, uses them as the play queue.
+
+### Track shape
+
+Every endpoint that returns songs returns this object:
+
+```json
+{
+  "id": "abc123",
+  "title": "Song name",
+  "artist": "Artist One, Artist Two",
+  "cover": "https://…/500x500.jpg",
+  "lang": "telugu",
+  "audioUrl": "https://…/320kbps.mp4",
+  "duration": 241,
+  "platform": "JioSaavn"
+}
+```
+
+## Project structure
+
+```text
 my-player/
-├── backend/              # Express API server (deployed on Render)
-│   ├── server.js         # All API routes
-│   └── package.json
-├── src/                  # React frontend
-│   ├── App.jsx           # Main application component
-│   ├── App.css           # Component styles
-│   ├── index.css         # Design tokens & utilities
-│   └── main.jsx          # React entry point
-├── android/              # Capacitor Android project
-├── public/               # Static assets
-├── index.html            # HTML entry
-├── capacitor.config.json # Capacitor config
-├── vite.config.js        # Vite config
-└── package.json          # Frontend dependencies
+├── src/                      # React frontend
+│   ├── main.jsx              # Entry point
+│   ├── App.jsx               # Views, player and app state
+│   ├── api.js                # Every backend call in one place
+│   ├── components/
+│   │   ├── Card.jsx          # Song / album / artist tile
+│   │   └── Modal.jsx         # Dialog with Escape and click-outside to close
+│   ├── App.css               # Component styles
+│   └── index.css             # Design tokens, base styles
+├── backend/                  # Express API
+│   ├── server.js             # Routes and shared helpers
+│   ├── server.test.js        # Unit tests (node:test)
+│   └── .env.example          # Backend environment template
+├── android/                  # Capacitor Android project
+├── public/                   # Static assets (logo)
+├── .env.example              # Frontend environment template
+├── capacitor.config.json
+├── vite.config.js
+└── eslint.config.js
 ```
 
-## Development
+## Quick start
+
+### Prerequisites
+
+- **Node.js 20 or later** and npm
+- For Android builds: **Android Studio** with an SDK for API level 36 and JDK 21
+
+### 1. Install
 
 ```bash
-# Install dependencies
+git clone <your-repo-url> my-player
+cd my-player
 npm install
-
-# Run frontend dev server
-npm run dev
-
-# Build for production
-npm run build
-
-# Build Android APK
-npm run build
-npx cap sync
-cd android && ./gradlew assembleDebug
+npm --prefix backend install
 ```
 
-## API Endpoints
+### 2. Run the backend (optional)
 
-| Method | Route                      | Description                    |
-| ------ | -------------------------- | ------------------------------ |
-| GET    | `/api/search/songs`        | Search songs by query          |
-| GET    | `/api/search/albums`       | Search albums by query         |
-| GET    | `/api/search/artists`      | Search artists by query        |
-| GET    | `/api/search/playlists`    | Search playlists by query      |
-| GET    | `/api/albums/:id`          | Get album details + tracks     |
-| GET    | `/api/artists/:id`         | Get artist details + top songs |
-| GET    | `/api/artists/:id/songs`   | Get artist songs (paginated)   |
-| POST   | `/api/recommend`           | ML-based song recommendations  |
-| POST   | `/api/playlist/import`     | Import external playlists      |
-| POST   | `/api/cloud/sync`          | Cloud storage sync             |
+The app uses the hosted API by default. To run your own:
+
+```bash
+cp backend/.env.example backend/.env
+npm --prefix backend start          # http://localhost:5000
+```
+
+Then point the frontend at it:
+
+```bash
+cp .env.example .env.local          # sets VITE_API_BASE=http://localhost:5000
+```
+
+### 3. Run the frontend
+
+```bash
+npm run dev                         # http://localhost:5173
+```
+
+## Configuration
+
+<table>
+  <tr><th>Variable</th><th>Where</th><th>Default</th><th>Purpose</th></tr>
+  <tr><td><code>VITE_API_BASE</code></td><td><code>.env.local</code></td><td><code>https://auraplay.onrender.com</code></td><td>Backend URL used by the app</td></tr>
+  <tr><td><code>PORT</code></td><td><code>backend/.env</code></td><td><code>5000</code></td><td>Port the API listens on</td></tr>
+  <tr><td><code>SPOTIFY_CLIENT_ID</code></td><td><code>backend/.env</code></td><td>none</td><td>Enables real Spotify playlist import</td></tr>
+  <tr><td><code>SPOTIFY_CLIENT_SECRET</code></td><td><code>backend/.env</code></td><td>none</td><td>Pairs with the client ID</td></tr>
+</table>
+
+> [!IMPORTANT]
+> `VITE_API_BASE` is read at build time. Rebuild (`npm run build`) after changing it, including before an Android build.
+
+## Scripts
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start the Vite dev server with hot reload |
+| `npm run build` | Build the production bundle into `dist/` |
+| `npm run preview` | Serve the production build locally |
+| `npm run lint` | Lint the frontend and backend with ESLint |
+| `npm --prefix backend start` | Start the API |
+| `npm --prefix backend test` | Run backend unit tests |
+
+## API reference
+
+Base URL: `https://auraplay.onrender.com` (or your own backend). All responses are JSON. Errors return `{ "error": "message" }` with a 4xx or 5xx status.
+
+### Search
+
+| Method | Route | Query | Returns |
+| --- | --- | --- | --- |
+| `GET` | `/api/search/songs` | `q` | Track array, de-duplicated |
+| `GET` | `/api/search/albums` | `q` | Albums: `id, title, artist, cover, year, language, type` |
+| `GET` | `/api/search/artists` | `q` | Artists: `id, title, role, cover, type` |
+| `GET` | `/api/search/playlists` | `q` | Playlists: `id, title, language, songCount, cover, type` |
+| `GET` | `/api/search` | `q` | Alias of `/api/search/songs`, kept for older clients |
+
+### Details
+
+| Method | Route | Query | Returns |
+| --- | --- | --- | --- |
+| `GET` | `/api/albums/:id` | | Album info plus `songs` |
+| `GET` | `/api/artists/:id` | | Artist info plus top `songs` |
+| `GET` | `/api/artists/:id/songs` | `page` (default `1`) | Track array, by popularity |
+
+### Other
+
+| Method | Route | Body | Returns |
+| --- | --- | --- | --- |
+| `POST` | `/api/recommend` | `{ "history": Track[] }` | Tracks by your most-played artist, excluding ones in `history` |
+| `POST` | `/api/playlist/import` | `{ "url": string }` | `{ platform, tracks, message, omittedDuplicates }` |
+| `POST` | `/api/cloud/sync` | `{ "provider": "google_one" \| "onedrive", "trackIds": string[] }` | Simulated result (scaffold) |
+| `GET` | `/` | | Health check |
+
+**Example**
+
+```bash
+curl "https://auraplay.onrender.com/api/search/songs?q=kesariya"
+```
+
+## Building the Android app
+
+```bash
+npm run build                       # 1. build the web bundle
+npx cap sync android                # 2. copy it into the Android project
+cd android && ./gradlew assembleDebug   # 3. build the APK
+```
+
+The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. To open the project in Android Studio instead, run `npx cap open android`.
+
+| Setting | Value |
+| --- | --- |
+| App ID | `com.auraplay.app` |
+| Min SDK | 24 (Android 7.0) |
+| Target SDK | 36 |
+
+## Testing and quality
+
+- **Backend unit tests** cover the track formatter and de-duplication: `npm --prefix backend test`.
+- **Linting** covers both apps with React Hooks rules: `npm run lint`.
+- **Accessibility**: icon-only controls carry `aria-label`s, toggles expose `aria-pressed`, dialogs close with Escape, and cards are keyboard-focusable buttons.
 
 ## Deployment
 
-- **Frontend**: Deployed via Render (static site from `dist/`)
-- **Backend**: Deployed via Render (Node.js service from `backend/`)
-- **Production URL**: https://auraplay.onrender.com
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Frontend: Render static site</h3>
+      <b>Build command:</b> <code>npm install && npm run build</code><br/>
+      <b>Publish directory:</b> <code>dist</code><br/>
+      <b>Env:</b> <code>VITE_API_BASE</code> if not using the default
+    </td>
+    <td width="50%" valign="top">
+      <h3>Backend: Render web service</h3>
+      <b>Root directory:</b> <code>backend</code><br/>
+      <b>Build command:</b> <code>npm install</code><br/>
+      <b>Start command:</b> <code>npm start</code><br/>
+      <b>Env:</b> Spotify keys (optional)
+    </td>
+  </tr>
+</table>
+
+> [!WARNING]
+> The free Render tier sleeps when idle, so the first request after a pause can take up to a minute. The catalogue proxy is a free third-party service and can rate-limit (HTTP 429); when that happens, searches return an error until the limit resets.
+
+## Roadmap
+
+- [ ] Real playlist import for YouTube, JioSaavn and Amazon Music (Spotify works with keys)
+- [ ] Cloud sync with Google Drive and OneDrive over OAuth
+- [ ] Playlist detail endpoint (playlists currently show a title search)
+- [ ] Caching layer for catalogue responses to reduce rate limiting
+- [ ] Media Session API for lock-screen and headset controls
+- [ ] Split `App.jsx` views into separate components
+
+## Contributing
+
+1. Create a branch: `git checkout -b feature/your-change`
+2. Make your change and run `npm run lint` and `npm --prefix backend test`
+3. Commit with a [Conventional Commits](https://www.conventionalcommits.org) message, for example `feat: add lock-screen controls`
+4. Open a pull request describing what changed and how you tested it
+
+## Disclaimer
+
+AuraPlay is a personal, non-commercial project. Music metadata and audio are fetched from a third-party proxy; all rights belong to their respective owners. AuraPlay is not affiliated with JioSaavn, Spotify, YouTube, Amazon, Google or Microsoft.
 
 ## License
 
-MIT © AuraPlay
+Released under the [MIT License](LICENSE).
