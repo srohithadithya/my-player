@@ -6,9 +6,10 @@ const axios = require('axios');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Security and Middleware
-app.use(cors({ origin: '*' })); // Open CORS for Render deployment sync across all apps
-app.use(express.json());
+// Render sits behind one proxy; trust it so req.ip is the real client address
+app.set('trust proxy', 1);
+app.use(cors({ origin: '*' })); // public read-only API used by web and Android builds
+app.use(express.json({ limit: '100kb' }));
 
 // ==========================================
 // ROUTE: Server Health Check
@@ -27,12 +28,69 @@ app.get('/', (req, res) => {
 const SAAVN_BASE = 'https://saavn.sumit.co/api';
 const saavnHttp = axios.create({ baseURL: SAAVN_BASE, timeout: 10000 });
 
-// GET from the JioSaavn proxy and return its `data` payload, or throw.
-const saavn = async (path, params) => {
+// ---- Upstream cache ----
+// The proxy is free and rate-limits, so repeat queries are served from memory.
+// shortcut: per-process memory cache, lost on restart; move to Redis if running several instances
+const CACHE_FRESH_MS = 10 * 60 * 1000;    // serve without calling upstream
+const CACHE_STALE_MS = 6 * 60 * 60 * 1000; // still served if upstream fails
+const CACHE_MAX_ENTRIES = 500;
+const cache = new Map();    // key -> { data, at }
+const inflight = new Map(); // key -> Promise, so concurrent identical requests share one upstream call
+
+const fetchUpstream = async (path, params) => {
     const res = await saavnHttp.get(path, { params });
     if (res.data?.success !== true) throw new Error(`JioSaavn API failed: ${path}`);
     return res.data.data;
 };
+
+// GET from the JioSaavn proxy and return its `data` payload, using the cache.
+const saavn = async (path, params = {}) => {
+    const key = `${path}?${new URLSearchParams(params)}`;
+    const hit = cache.get(key);
+    const age = hit ? Date.now() - hit.at : Infinity;
+    if (age < CACHE_FRESH_MS) return hit.data;
+    if (inflight.has(key)) return inflight.get(key);
+
+    const request = fetchUpstream(path, params)
+        .then(data => {
+            cache.delete(key); // re-insert so Map order tracks recency
+            cache.set(key, { data, at: Date.now() });
+            if (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value);
+            return data;
+        })
+        .catch(err => {
+            if (age < CACHE_STALE_MS) {
+                console.warn(`[CACHE] Upstream failed (${err.message}); serving stale ${key}`);
+                return hit.data;
+            }
+            throw err;
+        })
+        .finally(() => inflight.delete(key));
+    inflight.set(key, request);
+    return request;
+};
+
+// ---- Rate limiting ----
+// Fixed window per client IP; keeps one client from burning the shared upstream quota.
+const rateLimit = ({ limit, windowMs }) => {
+    const hits = new Map(); // ip -> { count, resetAt }
+    return (req, res, next) => {
+        const now = Date.now();
+        if (hits.size > 10000) for (const [ip, h] of hits) if (h.resetAt <= now) hits.delete(ip);
+        let h = hits.get(req.ip);
+        if (!h || h.resetAt <= now) { h = { count: 0, resetAt: now + windowMs }; hits.set(req.ip, h); }
+        h.count += 1;
+        res.set('RateLimit-Limit', String(limit));
+        res.set('RateLimit-Remaining', String(Math.max(0, limit - h.count)));
+        if (h.count > limit) {
+            res.set('Retry-After', String(Math.ceil((h.resetAt - now) / 1000)));
+            return res.status(429).json({ error: 'Too many requests. Please slow down.' });
+        }
+        next();
+    };
+};
+
+app.use('/api', rateLimit({ limit: 120, windowMs: 60 * 1000 }));
 
 const pickImage = (images) => images?.find(img => img.quality === '500x500')?.url || images?.[0]?.url;
 const joinArtists = (artists) => artists?.map(a => a.name).join(', ');
@@ -60,12 +118,18 @@ const mergeDuplicates = (playlist) => {
     });
 };
 
-// Wraps a route so upstream failures become a logged 500 with a stable message.
+// Wraps a route so upstream failures become a logged error with a stable message.
 const route = (label, handler) => async (req, res) => {
     try {
         await handler(req, res);
     } catch (err) {
         console.error(`[CRITICAL] ${label} Error:`, err.message);
+        // Upstream throttling or outage is temporary: say so, so clients can retry
+        const status = err.response?.status;
+        if (status === 429 || status >= 500 || err.code === 'ECONNABORTED') {
+            res.set('Retry-After', '30');
+            return res.status(503).json({ error: 'The music service is busy. Please try again shortly.' });
+        }
         res.status(500).json({ error: `${label} failed.` });
     }
 };
@@ -301,4 +365,4 @@ if (require.main === module) {
     app.listen(PORT, () => console.log(`AuraPlay backend running on port ${PORT}`));
 }
 
-module.exports = { app, formatTrack, mergeDuplicates, pickImage };
+module.exports = { app, formatTrack, mergeDuplicates, pickImage, saavn, saavnHttp, cache, rateLimit };

@@ -111,9 +111,24 @@ flowchart LR
 ### How a search flows
 
 1. You type in the search bar. After 400 ms of no typing, `api.search(category, query)` is called.
-2. The backend calls the catalogue with a 10-second timeout and maps each result through one formatter, so songs, album tracks and artist tracks all share the same shape.
+2. The backend checks its cache first. On a miss it calls the catalogue with a 10-second timeout and maps each result through one formatter, so songs, album tracks and artist tracks all share the same shape.
 3. Songs are de-duplicated by a normalised `title-artist` key (case and punctuation are ignored).
 4. The app shows the results and, for songs, uses them as the play queue.
+
+### Reliability
+
+The catalogue is a free service that rate-limits, so the backend protects it and degrades gracefully:
+
+| Mechanism | Behaviour |
+| --- | --- |
+| **Response cache** | Each upstream response is kept in memory. For 10 minutes it is served without calling upstream. Up to 500 entries; the least recently refreshed is dropped first. |
+| **Stale fallback** | If upstream fails, a cached copy up to 6 hours old is served instead of an error. |
+| **Request sharing** | Identical requests that arrive at the same time share one upstream call. |
+| **Rate limiting** | 120 requests per minute per client IP on `/api/*`. Over the limit returns `429` with `Retry-After`. Every response carries `RateLimit-Limit` and `RateLimit-Remaining`. |
+| **Clear outage errors** | When upstream is throttling or down and nothing is cached, the API returns `503` with `Retry-After: 30`, and the app shows the message with a *Try again* button. |
+
+> [!NOTE]
+> The cache lives in process memory, so it empties on restart and isn't shared between instances. That suits a single Render instance; several instances would need a shared store such as Redis.
 
 ### Track shape
 
@@ -220,7 +235,7 @@ npm run dev                         # http://localhost:5173
 
 ## API reference
 
-Base URL: `https://auraplay.onrender.com` (or your own backend). All responses are JSON. Errors return `{ "error": "message" }` with a 4xx or 5xx status.
+Base URL: `https://auraplay.onrender.com` (or your own backend). All responses are JSON. Errors return `{ "error": "message" }` with a 4xx or 5xx status. `429` means you hit the rate limit and `503` means the catalogue is temporarily unavailable; both include a `Retry-After` header in seconds.
 
 ### Search
 
@@ -273,7 +288,7 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Testing and quality
 
-- **Backend unit tests** cover the track formatter and de-duplication: `npm --prefix backend test`.
+- **Backend tests** cover the track formatter, de-duplication, caching, stale fallback, request sharing, rate limiting and the `503` response, with the upstream stubbed so they run offline: `npm --prefix backend test`.
 - **Linting** covers both apps with React Hooks rules: `npm run lint`.
 - **Accessibility**: icon-only controls carry `aria-label`s, toggles expose `aria-pressed`, dialogs close with Escape, and cards are keyboard-focusable buttons.
 
@@ -298,14 +313,14 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 </table>
 
 > [!WARNING]
-> The free Render tier sleeps when idle, so the first request after a pause can take up to a minute. The catalogue proxy is a free third-party service and can rate-limit (HTTP 429); when that happens, searches return an error until the limit resets.
+> The free Render tier sleeps when idle, so the first request after a pause can take up to a minute. The catalogue proxy is a free third-party service and can rate-limit. Cached results keep working during an outage; new searches return a `503` until the limit resets.
 
 ## Roadmap
 
 - [ ] Real playlist import for YouTube, JioSaavn and Amazon Music (Spotify works with keys)
 - [ ] Cloud sync with Google Drive and OneDrive over OAuth
 - [ ] Playlist detail endpoint (playlists currently show a title search)
-- [ ] Caching layer for catalogue responses to reduce rate limiting
+- [x] Caching layer for catalogue responses to reduce rate limiting
 - [ ] Media Session API for lock-screen and headset controls
 - [ ] Split `App.jsx` views into separate components
 

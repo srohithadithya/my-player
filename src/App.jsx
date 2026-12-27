@@ -146,17 +146,17 @@ function App() {
   const loadHome = async () => {
     // Render's free tier sleeps; tell the user why the first load is slow
     const slow = setTimeout(() => setSlowBoot(true), 4000);
-    let failed = true;
+    let error = "Couldn't reach the music server.";
     for (const q of ['trending', 'latest hits']) {
       try {
         const data = await api.search('songs', q);
-        failed = false;
+        error = null;
         if (data?.length) { setSongs(data); setQueue(data); setCurrent(data[0]); break; }
-      } catch { /* try next query */ }
+      } catch (err) { error = err.response?.data?.error || error; /* try next query */ }
     }
     clearTimeout(slow);
     setSlowBoot(false);
-    setLoadError(failed ? "Couldn't reach the music server." : null);
+    setLoadError(error);
     setBooting(false);
   };
 
@@ -183,8 +183,8 @@ function App() {
       try {
         const data = await api.search(category, query.trim());
         if (!stale && data) { setSongs(data); setLoadError(null); if (category === 'songs') setQueue(data); }
-      } catch {
-        if (!stale) setLoadError('Search failed. The music server may be busy.');
+      } catch (err) {
+        if (!stale) setLoadError(err.response?.data?.error || 'Search failed. The music server may be busy.');
       }
       if (!stale) setSearching(false);
     }, 400);
