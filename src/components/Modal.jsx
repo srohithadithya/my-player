@@ -10,7 +10,7 @@ export default function Modal({ open, onClose, title, children, className = '' }
   }, [open, onClose]);
 
   return (
-    <div className={`modal-overlay ${open ? 'active' : ''}`} onClick={onClose} aria-hidden={!open}>
+    <div className={`modal-overlay ${open ? 'active' : ''}`} onClick={onClose} inert={!open}>
       <div className={`modal-content glass ${className}`} role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">{title}</div>

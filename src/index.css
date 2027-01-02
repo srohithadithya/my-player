@@ -45,3 +45,6 @@ body {
 .text-gradient { background: linear-gradient(135deg, var(--primary), var(--secondary)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
 button { font-family: 'Outfit', sans-serif; cursor: pointer; border: none; background: transparent; color: inherit; transition: all 0.25s ease; }
 input { font-family: 'Inter', sans-serif; }
+
+/* The search bar has its own clear button */
+input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }

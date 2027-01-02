@@ -111,8 +111,8 @@ button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .btn-secondary:hover { background: rgba(255,255,255,0.14); }
 
 /* Track List */
-.track-list { border-radius: 16px; overflow: hidden; }
-.track-row { display: flex; align-items: center; gap: 14px; padding: 10px 16px; cursor: pointer; transition: background 0.2s; border-bottom: 1px solid rgba(255,255,255,0.02); }
+.track-list { border-radius: 16px; overflow: hidden; list-style: none; }
+.track-row { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; transition: background 0.2s; border-bottom: 1px solid rgba(255,255,255,0.02); }
 .track-row:hover { background: rgba(255,255,255,0.03); }
 .track-row.active { background: rgba(249,168,38,0.08); }
 .track-num { width: 24px; text-align: center; color: var(--text-muted); font-weight: 600; font-size: 14px; }
@@ -284,3 +284,9 @@ button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
   .now-playing-img { animation: none; }
 }
+
+/* Track rows: the row's main area is one button, download is a second */
+.track-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 6px 8px; text-align: left; border-radius: 10px; }
+.track-info, .track-name, .track-artist { display: block; }
+.form-error { margin-top: 12px; font-size: 13px; color: var(--secondary); }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
