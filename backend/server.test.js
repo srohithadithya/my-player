@@ -103,3 +103,101 @@ test('search returns 503 with Retry-After when upstream throttles', async () => 
         server.close();
     }
 });
+
+// ---- text decoding and helpers ----
+const { decode, mapLimit } = require('./server');
+
+test('decode unescapes upstream HTML entities', () => {
+    assert.strictEqual(decode('Shayad (From &quot;Love Aaj Kal&quot;)'), 'Shayad (From "Love Aaj Kal")');
+    assert.strictEqual(decode('Rock &amp; Roll &#039;Live&#039;'), "Rock & Roll 'Live'");
+    assert.strictEqual(decode('&amp;quot;'), '&quot;'); // decoded once, not twice
+    assert.strictEqual(decode(undefined), undefined);
+});
+
+test('mapLimit keeps order and caps concurrency', async () => {
+    let active = 0, peak = 0;
+    const out = await mapLimit([30, 10, 20, 5, 15], 2, async (ms) => {
+        active += 1; peak = Math.max(peak, active);
+        await new Promise(r => setTimeout(r, ms));
+        active -= 1;
+        return ms * 2;
+    });
+    assert.deepStrictEqual(out, [60, 20, 40, 10, 30]);
+    assert.strictEqual(peak, 2);
+});
+
+// ---- playlist routes ----
+const withServer = async (fn) => {
+    const server = app.listen(0);
+    try { return await fn(`http://127.0.0.1:${server.address().port}`); } finally { server.close(); }
+};
+// Each call comes from its own client IP unless one is given, so the import rate limit doesn't interfere
+let ipCounter = 0;
+const postImport = (base, url, ip = `10.0.0.${++ipCounter}`) => fetch(`${base}/api/playlist/import`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip }, body: JSON.stringify({ url })
+});
+const samplePlaylist = {
+    id: 'p1', name: 'Best &amp; Latest', songCount: 2, image: [],
+    songs: [
+        { id: 's1', name: 'One', artists: { primary: [{ name: 'A' }] } },
+        { id: 's2', name: 'one!', artists: { primary: [{ name: 'a' }] } }
+    ]
+};
+
+test('import rejects links that are not URLs or not supported', async () => {
+    await withServer(async (base) => {
+        assert.strictEqual((await postImport(base, 'not a link')).status, 400);
+        assert.strictEqual((await postImport(base, 'ftp://jiosaavn.com/x')).status, 400);
+        assert.strictEqual((await postImport(base, 'https://music.youtube.com/playlist?list=x')).status, 400);
+        // look-alike host must not pass as Spotify or JioSaavn
+        assert.strictEqual((await postImport(base, 'https://spotify.com.evil.example/playlist/abc')).status, 400);
+    });
+});
+
+test('import of a JioSaavn link returns real, de-duplicated tracks', async () => {
+    cache.clear();
+    let seenParams;
+    stubUpstream((path, opts) => { seenParams = opts.params; return ok(samplePlaylist); });
+    await withServer(async (base) => {
+        const res = await postImport(base, 'https://www.jiosaavn.com/featured/best/abc_');
+        const body = await res.json();
+        assert.strictEqual(res.status, 200);
+        assert.strictEqual(seenParams.link, 'https://www.jiosaavn.com/featured/best/abc_');
+        assert.strictEqual(body.name, 'Best & Latest');
+        assert.strictEqual(body.tracks.length, 1);
+        assert.strictEqual(body.omittedDuplicates, 1);
+    });
+});
+
+test('Spotify import reports 501 when keys are not configured', async () => {
+    const saved = [process.env.SPOTIFY_CLIENT_ID, process.env.SPOTIFY_CLIENT_SECRET];
+    delete process.env.SPOTIFY_CLIENT_ID;
+    delete process.env.SPOTIFY_CLIENT_SECRET;
+    try {
+        await withServer(async (base) => {
+            assert.strictEqual((await postImport(base, 'https://open.spotify.com/playlist/37i9dQZF1DX')).status, 501);
+            assert.strictEqual((await postImport(base, 'https://open.spotify.com/album/123')).status, 400);
+        });
+    } finally {
+        if (saved[0] !== undefined) process.env.SPOTIFY_CLIENT_ID = saved[0];
+        if (saved[1] !== undefined) process.env.SPOTIFY_CLIENT_SECRET = saved[1];
+    }
+});
+
+test('playlist detail returns songs', async () => {
+    cache.clear();
+    stubUpstream(() => ok(samplePlaylist));
+    await withServer(async (base) => {
+        const body = await (await fetch(`${base}/api/playlists/p1`)).json();
+        assert.strictEqual(body.type, 'playlist');
+        assert.strictEqual(body.songs.length, 1);
+    });
+});
+
+test('import is limited to 5 requests per minute per client', async () => {
+    await withServer(async (base) => {
+        const codes = [];
+        for (let i = 0; i < 6; i++) codes.push((await postImport(base, 'not a link', '10.9.9.9')).status);
+        assert.deepStrictEqual(codes, [400, 400, 400, 400, 400, 429]);
+    });
+});

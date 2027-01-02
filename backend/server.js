@@ -92,13 +92,17 @@ const rateLimit = ({ limit, windowMs }) => {
 
 app.use('/api', rateLimit({ limit: 120, windowMs: 60 * 1000 }));
 
+// Upstream text arrives HTML-escaped ("Love Aaj Kal &quot;2&quot;"); &amp; must be decoded last
+const decode = (str) => typeof str !== 'string' ? str : str
+    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
 const pickImage = (images) => images?.find(img => img.quality === '500x500')?.url || images?.[0]?.url;
-const joinArtists = (artists) => artists?.map(a => a.name).join(', ');
+const joinArtists = (artists) => decode(artists?.map(a => a.name).join(', '));
 
 const formatTrack = (track, fallback = {}) => ({
     id: track.id,
-    title: track.name,
-    artist: joinArtists(track.artists?.primary) || track.primaryArtists || fallback.artist || 'Unknown Artist',
+    title: decode(track.name),
+    artist: joinArtists(track.artists?.primary) || decode(track.primaryArtists) || fallback.artist || 'Unknown Artist',
     cover: pickImage(track.image) || fallback.cover,
     lang: track.language || fallback.lang || 'Unknown',
     audioUrl: track.downloadUrl?.find(dl => dl.quality === '320kbps')?.url || track.downloadUrl?.[0]?.url || '',
@@ -140,14 +144,14 @@ const route = (label, handler) => async (req, res) => {
 const SEARCH_FORMATTERS = {
     songs: (t) => formatTrack(t),
     albums: (a) => ({
-        id: a.id, title: a.name,
+        id: a.id, title: decode(a.name),
         artist: joinArtists(a.artists?.primary) || 'Unknown Artist',
         cover: pickImage(a.image), year: a.year, language: a.language, type: 'album'
     }),
     // 'title' so the UI can render artists like songs
-    artists: (a) => ({ id: a.id, title: a.name, role: a.role, cover: pickImage(a.image), type: 'artist' }),
+    artists: (a) => ({ id: a.id, title: decode(a.name), role: a.role, cover: pickImage(a.image), type: 'artist' }),
     playlists: (p) => ({
-        id: p.id, title: p.title, language: p.language, songCount: p.songCount,
+        id: p.id, title: decode(p.title), language: p.language, songCount: p.songCount,
         cover: pickImage(p.image), type: 'playlist'
     })
 };
@@ -173,7 +177,7 @@ app.get('/api/albums/:id', route('Album detail', async (req, res) => {
     const fallback = { cover: pickImage(album.image), lang: album.language };
     res.status(200).json({
         id: album.id,
-        title: album.name,
+        title: decode(album.name),
         artist: joinArtists(album.artists?.primary) || 'Various Artists',
         cover: fallback.cover,
         year: album.year,
@@ -190,7 +194,7 @@ app.get('/api/artists/:id', route('Artist detail', async (req, res) => {
     const artist = await saavn(`/artists/${encodeURIComponent(req.params.id)}`);
     res.status(200).json({
         id: artist.id,
-        title: artist.name,
+        title: decode(artist.name),
         cover: pickImage(artist.image),
         followerCount: artist.followerCount,
         fanCount: artist.fanCount,
@@ -235,128 +239,116 @@ app.post('/api/recommend', route('Recommendation', async (req, res) => {
 }));
 
 // ==========================================
-// ROUTE: Import Playlists (Omni-Import)
+// ROUTE: Playlist Details (Songs inside a Playlist)
 // ==========================================
-app.post('/api/playlist/import', async (req, res) => {
-    try {
-        const { url } = req.body || {};
-
-        if (typeof url !== 'string' || !url) {
-            return res.status(400).json({ error: 'Playlist URL is required.' });
-        }
-
-        console.log(`[INFO] Initiating exact scrape for: ${url}`);
-
-        // TODO: In a production environment, you would use official Spotify/YT OAuth APIs 
-        // or a puppet server (Puppeteer/Cheerio) to fetch the playlist DOM data.
-        // For this architectural scaffolding, we mock the structural return perfectly:
-
-        let parsedPlatform = 'Unknown';
-        let playlistId = '';
-        if (url.includes('spotify.com')) {
-            parsedPlatform = 'Spotify';
-            playlistId = url.split('playlist/')[1]?.split('?')[0];
-        }
-        else if (url.includes('youtube.com') || url.includes('youtu.be')) parsedPlatform = 'YouTube';
-        else if (url.includes('jiosaavn.com')) parsedPlatform = 'JioSaavn';
-        else if (url.includes('music.amazon.com')) parsedPlatform = 'Amazon Music';
-        else return res.status(400).json({ error: 'Unsupported URL platform.' });
-
-        let fetchedTracks = [];
-
-        // Omni-Import Logic: Depending on the platform, we hit the respective APIs.
-        if (parsedPlatform === 'Spotify' && playlistId) {
-            try {
-                if (process.env.SPOTIFY_CLIENT_ID && process.env.SPOTIFY_CLIENT_SECRET) {
-                    const authString = Buffer.from(process.env.SPOTIFY_CLIENT_ID + ':' + process.env.SPOTIFY_CLIENT_SECRET).toString('base64');
-                    const tokenRes = await axios.post('https://accounts.spotify.com/api/token', 'grant_type=client_credentials', {
-                        headers: { 'Authorization': `Basic ${authString}`, 'Content-Type': 'application/x-www-form-urlencoded' }
-                    });
-                    
-                    const playlistRes = await axios.get(`https://api.spotify.com/v1/playlists/${playlistId}/tracks?limit=50`, {
-                        headers: { 'Authorization': `Bearer ${tokenRes.data.access_token}` }
-                    });
-
-                    fetchedTracks = playlistRes.data.items.map(item => ({
-                        id: `spotify-${item.track.id}`,
-                        title: item.track.name,
-                        artist: item.track.artists.map(a => a.name).join(', '),
-                        cover: item.track.album.images[0]?.url || 'https://images.unsplash.com/photo-1614113489855-66422ad300a4?w=200',
-                        lang: 'Imported',
-                        platform: 'Spotify',
-                        audioUrl: item.track.preview_url || 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-8.mp3'
-                    }));
-                } else {
-                     throw new Error("No Spotify Keys");
-                }
-            } catch (err) {
-                 console.log(`[SPOTIFY] Falling back to mock data: ${err.message}`);
-                 fetchedTracks = [
-                    { id: `spotify-mock-1`, title: 'Blinding Lights', artist: 'The Weeknd', cover: 'https://images.unsplash.com/photo-1614113489855-66422ad300a4?w=200', lang: 'English', platform: 'Spotify', audioUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3' }
-                 ];
-            }
-        } 
-        else if (parsedPlatform === 'JioSaavn') {
-            // Mocking saavn extraction since saavn API playlist requires different token extraction
-            fetchedTracks = [
-                { id: `saavn-mock-1`, title: 'Kesariya', artist: 'Arijit Singh', cover: 'https://images.unsplash.com/photo-1493225457124-a1a2a5f5cb39?w=200', lang: 'Hindi', platform: 'JioSaavn', audioUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3' }
-            ];
-        }
-        else {
-            // Generic Omni-Import Mock (Amazon, YouTube)
-            fetchedTracks = [
-                { id: `omni-${Date.now()}`, title: `${parsedPlatform} Imported Hit`, artist: 'Various Artists', cover: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=200', lang: 'Global', platform: parsedPlatform, audioUrl: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-3.mp3' },
-            ];
-        }
-
-        // Run the deduplication firewall rule natively
-        const deduplicatedPlaylist = mergeDuplicates(fetchedTracks);
-
-        res.status(200).json({
-            message: `Engine mapped and imported ${deduplicatedPlaylist.length} unique tracks from ${parsedPlatform}`,
-            platform: parsedPlatform,
-            tracks: deduplicatedPlaylist,
-            omittedDuplicates: fetchedTracks.length - deduplicatedPlaylist.length
-        });
-    } catch (error) {
-        console.error('[CRITICAL] Playlist import failed:', error);
-        res.status(500).json({ error: 'Failed to process the external playlist link.' });
-    }
+const formatPlaylist = (pl) => ({
+    id: pl.id,
+    title: decode(pl.name),
+    cover: pickImage(pl.image),
+    language: pl.language,
+    songCount: pl.songCount,
+    type: 'playlist',
+    songs: mergeDuplicates((pl.songs || []).map(t => formatTrack(t)))
 });
 
+app.get('/api/playlists/:id', route('Playlist detail', async (req, res) => {
+    res.status(200).json(formatPlaylist(await saavn('/playlists', { id: req.params.id, limit: 100 })));
+}));
+
 // ==========================================
-// ROUTE: Cloud Sync (Google One / OneDrive)
+// ROUTE: Import Playlists
 // ==========================================
-app.post('/api/cloud/sync', async (req, res) => {
-    try {
-        const { provider, trackIds } = req.body || {};
+const hostIs = (url, domain) => url.hostname === domain || url.hostname.endsWith(`.${domain}`);
 
-        if (!provider || !['google_one', 'onedrive'].includes(provider)) {
-            return res.status(400).json({ error: 'Invalid or missing Cloud Provider.' });
+// Spotify app token (client-credentials), reused until shortly before it expires
+let spotifyToken = { value: null, expiresAt: 0 };
+const getSpotifyToken = async () => {
+    if (spotifyToken.value && Date.now() < spotifyToken.expiresAt) return spotifyToken.value;
+    const auth = Buffer.from(`${process.env.SPOTIFY_CLIENT_ID}:${process.env.SPOTIFY_CLIENT_SECRET}`).toString('base64');
+    const { data } = await axios.post('https://accounts.spotify.com/api/token', 'grant_type=client_credentials', {
+        headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+        timeout: 10000
+    });
+    spotifyToken = { value: data.access_token, expiresAt: Date.now() + (data.expires_in - 60) * 1000 };
+    return spotifyToken.value;
+};
+
+// Run fn over items with at most `limit` in flight, keeping order
+const mapLimit = async (items, limit, fn) => {
+    const out = new Array(items.length);
+    let next = 0;
+    const worker = async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i]); } };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+    return out;
+};
+
+// Spotify only gives metadata, so each track is matched to a playable JioSaavn song
+const SPOTIFY_IMPORT_MAX = 50;
+const importSpotify = async (playlistId) => {
+    const token = await getSpotifyToken();
+    const { data } = await axios.get(`https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}`, {
+        params: { fields: 'name,tracks.items(track(name,artists(name)))' },
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: 10000
+    });
+    const wanted = (data.tracks?.items || []).map(i => i.track).filter(t => t?.name).slice(0, SPOTIFY_IMPORT_MAX);
+    const matched = await mapLimit(wanted, 4, async (t) => {
+        try {
+            const found = await saavn('/search/songs', { query: `${t.name} ${t.artists?.[0]?.name || ''}`.trim(), limit: 1 });
+            const hit = found.results?.[0];
+            return hit ? formatTrack(hit, { platform: 'Spotify' }) : null;
+        } catch {
+            return null;
         }
-        if (!Array.isArray(trackIds) || !trackIds.length) {
-            return res.status(400).json({ error: 'No tracks provided for sync.' });
-        }
+    });
+    const tracks = matched.filter(Boolean);
+    return { name: data.name, tracks, unmatched: wanted.length - tracks.length };
+};
 
-        console.log(`[INFO] Syncing ${trackIds.length} tracks to ${provider.toUpperCase()}`);
-
-        // TODO: In production, this requires an OAuth2.0 Token exchange. 
-        // Google Drive API: POST https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart
-        // OneDrive API: PUT https://graph.microsoft.com/v1.0/me/drive/root:/Music/.../content
-
-        // Simulated Upload Delay
-        await new Promise(r => setTimeout(r, 1500));
-
-        res.status(200).json({
-            message: `Audio bitstreams successfully piped and saved to ${provider === 'google_one' ? 'Google One' : 'OneDrive'}.`,
-            syncedTracksCount: trackIds.length,
-            status: 'success'
-        });
-    } catch (error) {
-        console.error('[CRITICAL] Cloud sync failed:', error);
-        res.status(500).json({ error: 'Cloud sync synchronization protocol failed.' });
+// One Spotify import can fan out to 50 catalogue searches, so imports get a much tighter limit
+app.post('/api/playlist/import', rateLimit({ limit: 5, windowMs: 60 * 1000 }), route('Playlist import', async (req, res) => {
+    const { url: raw } = req.body || {};
+    let url;
+    try { url = new URL(String(raw || '')); } catch { url = null; }
+    if (!url || !['http:', 'https:'].includes(url.protocol)) {
+        return res.status(400).json({ error: 'Paste a full playlist link starting with https://' });
     }
-});
+
+    let platform, name, tracks, unmatched = 0;
+    if (hostIs(url, 'jiosaavn.com')) {
+        platform = 'JioSaavn';
+        const pl = await saavn('/playlists', { link: url.href, limit: 100 });
+        name = decode(pl.name);
+        tracks = (pl.songs || []).map(t => formatTrack(t)); // not de-duplicated yet, so the response can count duplicates
+    } else if (hostIs(url, 'spotify.com')) {
+        platform = 'Spotify';
+        const playlistId = url.pathname.match(/\/playlist\/([A-Za-z0-9]+)/)?.[1];
+        if (!playlistId) return res.status(400).json({ error: 'That Spotify link is not a playlist.' });
+        if (!process.env.SPOTIFY_CLIENT_ID || !process.env.SPOTIFY_CLIENT_SECRET) {
+            return res.status(501).json({ error: 'Spotify import is not configured on this server.' });
+        }
+        try {
+            ({ name, tracks, unmatched } = await importSpotify(playlistId));
+        } catch (err) {
+            if (err.response?.status === 404) return res.status(404).json({ error: 'Spotify playlist not found or not public.' });
+            // Spotify blocks third-party apps from its own editorial playlists (e.g. "Today's Top Hits")
+            if (err.response?.status === 403) return res.status(403).json({ error: 'Spotify doesn\'t let apps read this playlist. Playlists made by Spotify can\'t be imported; try one made by a user.' });
+            throw err;
+        }
+    } else {
+        return res.status(400).json({ error: 'Only JioSaavn and Spotify playlist links are supported right now.' });
+    }
+
+    const unique = mergeDuplicates(tracks);
+    res.status(200).json({
+        message: `Imported ${unique.length} tracks from ${platform}` + (unmatched ? ` (${unmatched} could not be matched)` : ''),
+        platform,
+        name,
+        tracks: unique,
+        omittedDuplicates: tracks.length - unique.length,
+        unmatched
+    });
+}));
 
 // ==========================================
 // SERVER INITIALIZATION
@@ -365,4 +357,4 @@ if (require.main === module) {
     app.listen(PORT, () => console.log(`AuraPlay backend running on port ${PORT}`));
 }
 
-module.exports = { app, formatTrack, mergeDuplicates, pickImage, saavn, saavnHttp, cache, rateLimit };
+module.exports = { app, formatTrack, mergeDuplicates, pickImage, decode, mapLimit, saavn, saavnHttp, cache, rateLimit };
