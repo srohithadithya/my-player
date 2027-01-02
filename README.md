@@ -11,6 +11,7 @@
 [![Express](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)](https://expressjs.com)
 [![Capacitor](https://img.shields.io/badge/Capacitor-8-119EFF?logo=capacitor&logoColor=white)](https://capacitorjs.com)
 [![Node](https://img.shields.io/badge/Node-%E2%89%A520-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![CI](https://github.com/srohithadithya/my-player/actions/workflows/ci.yml/badge.svg)](https://github.com/srohithadithya/my-player/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f9a826.svg)](LICENSE)
 
 [Features](#features) · [Architecture](#architecture) · [Quick start](#quick-start) · [API reference](#api-reference) · [Android build](#building-the-android-app) · [Roadmap](#roadmap)
@@ -34,8 +35,8 @@ A small Express service sits between the app and the catalogue. It normalises ev
       Search songs, albums, artists and playlists from one bar. Input is debounced, and out-of-date responses are discarded so results always match what you typed.
     </td>
     <td width="33%" valign="top">
-      <h3>💿 Album and artist pages</h3>
-      Open any album or artist to see its full track list, release details and fan count, then play everything or add it to the queue.
+      <h3>💿 Album, artist and playlist pages</h3>
+      Open any album, artist or playlist to see its full track list and details, then play everything or add it to the queue.
     </td>
     <td width="33%" valign="top">
       <h3>🎛️ Full player</h3>
@@ -70,10 +71,24 @@ A small Express service sits between the app and the catalogue. It normalises ev
       Switch between local profiles or create new ones. Profiles, history and downloads are kept on the device.
     </td>
   </tr>
+  <tr>
+    <td valign="top">
+      <h3>📋 Playlist import</h3>
+      Paste a JioSaavn playlist link to bring it in. With Spotify keys configured, public Spotify playlists are matched song by song to playable tracks.
+    </td>
+    <td valign="top">
+      <h3>⚙️ Settings</h3>
+      Turn the break reminder and driving mode on or off, and clear your listening history.
+    </td>
+    <td valign="top">
+      <h3>♿ Accessible</h3>
+      Keyboard-friendly controls, labelled buttons, focus rings and support for the reduce-motion setting.
+    </td>
+  </tr>
 </table>
 
 > [!NOTE]
-> **Playlist import** and **cloud sync** are scaffolds, not finished features. Import recognises Spotify, YouTube, JioSaavn and Amazon Music links but returns sample tracks unless Spotify API keys are configured. Cloud sync is shown as *coming soon* in the app. See the [roadmap](#roadmap).
+> **Spotify import limits:** Spotify only shares track names, so each track is matched by searching the catalogue; a few may not be found. Only the first 50 tracks are imported, and playlists made by Spotify itself (such as *Today's Top Hits*) can't be read by third-party apps. YouTube and Amazon Music links aren't supported yet.
 
 ## Architecture
 
@@ -124,7 +139,7 @@ The catalogue is a free service that rate-limits, so the backend protects it and
 | **Response cache** | Each upstream response is kept in memory. For 10 minutes it is served without calling upstream. Up to 500 entries; the least recently refreshed is dropped first. |
 | **Stale fallback** | If upstream fails, a cached copy up to 6 hours old is served instead of an error. |
 | **Request sharing** | Identical requests that arrive at the same time share one upstream call. |
-| **Rate limiting** | 120 requests per minute per client IP on `/api/*`. Over the limit returns `429` with `Retry-After`. Every response carries `RateLimit-Limit` and `RateLimit-Remaining`. |
+| **Rate limiting** | 120 requests per minute per client IP on `/api/*`, and 5 per minute for playlist import (one Spotify import can trigger 50 catalogue searches). Over the limit returns `429` with `Retry-After`. Every response carries `RateLimit-Limit` and `RateLimit-Remaining`. |
 | **Clear outage errors** | When upstream is throttling or down and nothing is cached, the API returns `503` with `Retry-After: 30`, and the app shows the message with a *Try again* button. |
 
 > [!NOTE]
@@ -151,24 +166,34 @@ Every endpoint that returns songs returns this object:
 
 ```text
 my-player/
-├── src/                      # React frontend
-│   ├── main.jsx              # Entry point
-│   ├── App.jsx               # Views, player and app state
-│   ├── api.js                # Every backend call in one place
+├── src/                          # React frontend
+│   ├── main.jsx                  # Entry point
+│   ├── App.jsx                   # App state and wiring between screens
+│   ├── api.js                    # Every backend call in one place
+│   ├── utils.js                  # Pure helpers (formatting, de-duplication, storage)
+│   ├── hooks/
+│   │   └── usePlayer.js          # Audio element, queue and transport controls
+│   ├── views/                    # Home, Explore and Library screens
 │   ├── components/
-│   │   ├── Card.jsx          # Song / album / artist tile
-│   │   └── Modal.jsx         # Dialog with Escape and click-outside to close
-│   ├── App.css               # Component styles
-│   └── index.css             # Design tokens, base styles
-├── backend/                  # Express API
-│   ├── server.js             # Routes and shared helpers
-│   ├── server.test.js        # Unit tests (node:test)
-│   └── .env.example          # Backend environment template
-├── android/                  # Capacitor Android project
-├── public/                   # Static assets (logo)
-├── .env.example              # Frontend environment template
+│   │   ├── Sidebar.jsx, TopBar.jsx, PlayerBar.jsx
+│   │   ├── DetailView.jsx        # Album / artist / playlist page
+│   │   ├── ResultsGrid.jsx       # Loading, error, empty and results states
+│   │   ├── Card.jsx, Modal.jsx
+│   │   └── dialogs/              # Import, Profiles, Settings, Health
+│   ├── test/setup.js             # Vitest setup
+│   ├── *.test.js(x)              # Frontend tests, next to the code they cover
+│   ├── App.css                   # Component styles
+│   └── index.css                 # Design tokens, base styles
+├── backend/                      # Express API
+│   ├── server.js                 # Routes, cache, rate limiter, helpers
+│   ├── server.test.js            # Tests (node:test)
+│   └── .env.example              # Backend environment template
+├── .github/workflows/ci.yml      # Lint, test and build on every push and PR
+├── android/                      # Capacitor Android project
+├── public/                       # Static assets (logo)
+├── .env.example                  # Frontend environment template
 ├── capacitor.config.json
-├── vite.config.js
+├── vite.config.js                # Vite and Vitest config
 └── eslint.config.js
 ```
 
@@ -230,8 +255,9 @@ npm run dev                         # http://localhost:5173
 | `npm run build` | Build the production bundle into `dist/` |
 | `npm run preview` | Serve the production build locally |
 | `npm run lint` | Lint the frontend and backend with ESLint |
+| `npm test` | Run frontend tests (Vitest) |
 | `npm --prefix backend start` | Start the API |
-| `npm --prefix backend test` | Run backend unit tests |
+| `npm --prefix backend test` | Run backend tests |
 
 ## API reference
 
@@ -254,14 +280,14 @@ Base URL: `https://auraplay.onrender.com` (or your own backend). All responses a
 | `GET` | `/api/albums/:id` | | Album info plus `songs` |
 | `GET` | `/api/artists/:id` | | Artist info plus top `songs` |
 | `GET` | `/api/artists/:id/songs` | `page` (default `1`) | Track array, by popularity |
+| `GET` | `/api/playlists/:id` | | Playlist info plus up to 100 `songs` |
 
 ### Other
 
 | Method | Route | Body | Returns |
 | --- | --- | --- | --- |
 | `POST` | `/api/recommend` | `{ "history": Track[] }` | Tracks by your most-played artist, excluding ones in `history` |
-| `POST` | `/api/playlist/import` | `{ "url": string }` | `{ platform, tracks, message, omittedDuplicates }` |
-| `POST` | `/api/cloud/sync` | `{ "provider": "google_one" \| "onedrive", "trackIds": string[] }` | Simulated result (scaffold) |
+| `POST` | `/api/playlist/import` | `{ "url": string }` | `{ platform, name, tracks, message, omittedDuplicates, unmatched }`. JioSaavn links always work; Spotify links need keys (`501` without them). Other links return `400`. |
 | `GET` | `/` | | Health check |
 
 **Example**
@@ -288,8 +314,10 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Testing and quality
 
-- **Backend tests** cover the track formatter, de-duplication, caching, stale fallback, request sharing, rate limiting and the `503` response, with the upstream stubbed so they run offline: `npm --prefix backend test`.
+- **Frontend tests** (Vitest and Testing Library, 16 tests) cover the helpers, the player queue, and the main flows: loading, error and retry, language filter, playing a song, playlist pages, import and settings: `npm test`.
+- **Backend tests** (`node:test`, 16 tests) cover formatting, HTML-entity decoding, de-duplication, caching, stale fallback, request sharing, rate limiting (including the import limit), the `503` response, playlist pages and import validation (including look-alike domains), with the upstream stubbed so they run offline: `npm --prefix backend test`.
 - **Linting** covers both apps with React Hooks rules: `npm run lint`.
+- **CI**: GitHub Actions runs all of the above and the production build on every push to `main` and every pull request.
 - **Accessibility**: icon-only controls carry `aria-label`s, toggles expose `aria-pressed`, dialogs close with Escape, and cards are keyboard-focusable buttons.
 
 ## Deployment
@@ -317,23 +345,25 @@ The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Roadmap
 
-- [ ] Real playlist import for YouTube, JioSaavn and Amazon Music (Spotify works with keys)
-- [ ] Cloud sync with Google Drive and OneDrive over OAuth
-- [ ] Playlist detail endpoint (playlists currently show a title search)
+- [x] Playlist import from JioSaavn, and from Spotify with API keys
+- [x] Playlist pages with full track lists
 - [x] Caching layer for catalogue responses to reduce rate limiting
+- [x] Split `App.jsx` into screens, components and a player hook
+- [x] Frontend tests and CI
+- [ ] Playlist import from YouTube and Amazon Music
+- [ ] Cloud backup of downloads to Google Drive or OneDrive (needs an OAuth app registration)
 - [ ] Media Session API for lock-screen and headset controls
-- [ ] Split `App.jsx` views into separate components
 
 ## Contributing
 
 1. Create a branch: `git checkout -b feature/your-change`
-2. Make your change and run `npm run lint` and `npm --prefix backend test`
+2. Make your change and run `npm run lint`, `npm test` and `npm --prefix backend test` (CI runs the same checks)
 3. Commit with a [Conventional Commits](https://www.conventionalcommits.org) message, for example `feat: add lock-screen controls`
 4. Open a pull request describing what changed and how you tested it
 
 ## Disclaimer
 
-AuraPlay is a personal, non-commercial project. Music metadata and audio are fetched from a third-party proxy; all rights belong to their respective owners. AuraPlay is not affiliated with JioSaavn, Spotify, YouTube, Amazon, Google or Microsoft.
+AuraPlay is a personal, non-commercial project. Music metadata and audio are fetched from a third-party proxy; all rights belong to their respective owners. AuraPlay is not affiliated with JioSaavn or Spotify.
 
 ## License
 
